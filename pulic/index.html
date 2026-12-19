@@ -1,0 +1,104 @@
+<div id="mpBar" style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;">
+  <button id="btnCreateRoom" type="button">Tạo phòng</button>
+  <input id="inputRoomCode" placeholder="Mã 6 ký tự" maxlength="6" style="width:110px;text-transform:uppercase;">
+  <button id="btnJoinRoom" type="button">Vào phòng</button>
+  <span id="roomBadge">OFFLINE</span>
+</div>
+<script>
+(() => {
+  const socket = typeof io === 'function' ? io() : null;
+  let roomCode = null;
+  let isHost = false;
+
+  const badge = document.getElementById('roomBadge');
+  const inputCode = document.getElementById('inputRoomCode');
+  const btnCreate = document.getElementById('btnCreateRoom');
+  const btnJoin = document.getElementById('btnJoinRoom');
+
+  function applyRoomState(s) {
+    if (!s) return;
+    if (typeof state === 'object' && state) {
+      if (s.mode) state.mode = s.mode;
+      if (Array.isArray(s.teamA)) state.teamA = s.teamA.slice();
+      if (Array.isArray(s.teamB)) state.teamB = s.teamB.slice();
+      if (typeof s.speed === 'number') state.speed = s.speed;
+      if (typeof s.paused === 'boolean') state.paused = s.paused;
+    }
+    if (badge && s.code) badge.textContent = `PHÒNG: ${s.code} (${s.playersCount || 1})`;
+  }
+
+  function syncMatchSnapshot(snap) {
+    if (!snap || !Array.isArray(snap.fighters) || typeof fighters === 'undefined') return;
+    snap.fighters.forEach((src, i) => {
+      const dst = fighters[i];
+      if (!dst || !src) return;
+      dst.x = src.x; dst.y = src.y; dst.vx = src.vx; dst.vy = src.vy;
+      dst.hp = src.hp; dst.hits = src.hits; dst.rage = src.rage;
+      dst.flowers = src.flowers; dst.alive = src.alive;
+    });
+  }
+
+  btnCreate?.addEventListener('click', () => {
+    if (!socket) return;
+    const g = typeof state === 'object' && state ? state : {};
+    socket.emit('room:create', { mode: g.mode || '2v2', teamA: g.teamA, teamB: g.teamB });
+  });
+
+  btnJoin?.addEventListener('click', () => {
+    if (!socket) return;
+    const code = (inputCode?.value || '').trim().toUpperCase();
+    if (code) socket.emit('room:join', { code });
+  });
+
+  window.arenaNet = {
+    emitControl(action, payload) {
+      if (socket && roomCode && isHost) socket.emit('match:control', { code: roomCode, action, payload });
+    },
+    emitCast(side, index, slot) {
+      if (socket && roomCode) socket.emit('skill:cast', { code: roomCode, side, index, slot });
+    }
+  };
+
+  if (!socket) return;
+
+  socket.on('room:joined', (info) => {
+    roomCode = info.code;
+    isHost = info.isHost;
+    applyRoomState(info.state);
+  });
+
+  socket.on('room:roster', ({ count }) => {
+    if (badge && roomCode) badge.textContent = `PHÒNG: ${roomCode} (${count})`;
+  });
+
+  socket.on('room:error', (msg) => {
+    if (badge) badge.textContent = msg;
+  });
+
+  socket.on('match:control', ({ action, state: s }) => {
+    applyRoomState(s);
+    if (action === 'restart' && typeof resetMatch === 'function') resetMatch(s.matchSeed);
+  });
+
+  socket.on('skill:cast', ({ side, index, slot }) => {
+    if (typeof castSkillLocal === 'function') castSkillLocal(side, index, slot);
+  });
+
+  socket.on('match:sync', (snap) => {
+    if (!isHost) syncMatchSnapshot(snap);
+  });
+
+  setInterval(() => {
+    if (!socket || !roomCode || !isHost || typeof fighters === 'undefined') return;
+    socket.emit('match:sync', {
+      code: roomCode,
+      snapshot: {
+        fighters: fighters.map((f) => ({
+          x: f.x, y: f.y, vx: f.vx, vy: f.vy,
+          hp: f.hp, hits: f.hits, rage: f.rage, flowers: f.flowers, alive: f.alive
+        }))
+      }
+    });
+  }, 120);
+})();
+</script>
